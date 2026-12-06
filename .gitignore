@@ -1,0 +1,16 @@
+# Working files
+.DS_Store
+._*
+__pycache__/
+*.pyc
+.venv/
+
+# ---------------------------------------------------------------------------
+# A real Calibre-Web database must NEVER be committed here. The tests make
+# their own, with invented books and planted secrets; nothing real is needed.
+# ---------------------------------------------------------------------------
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite

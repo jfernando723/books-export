@@ -1,0 +1,52 @@
+# books-export -- the compose text for Synology's Container Manager.
+#
+# Container Manager -> Project -> Create. Project name: books-export.
+# Path: a new folder, docker/books-export. Source: "Create docker-compose.yml",
+# paste everything below, then replace PASTE-THE-TOKEN-HERE with your token.
+# Keep the quotes around it. Container Manager downloads the image by itself.
+#
+# WHAT THIS CAN REACH ON THE NAS: Calibre-Web's two folders, READ-ONLY, and
+# nothing else. It cannot change a book, a read mark or a setting.
+#   /volume1/docker/books/config   Calibre-Web's app.db       -> /source/config
+#   /volume1/docker/books/library  the library's metadata.db  -> /source/library
+# If your Calibre-Web keeps them elsewhere, change only the left-hand paths.
+
+services:
+  books-export:
+    image: ghcr.io/jfernando723/books-export:0.1.1
+    container_name: books-export
+    restart: unless-stopped
+
+    ports:
+      # Home network and VPN only. Never forward it from the internet, in the
+      # router or in DSM's External Access.
+      - "8084:8084"
+
+    volumes:
+      - /volume1/docker/books/config:/source/config:ro
+      - /volume1/docker/books/library:/source/library:ro
+
+    environment:
+      # The shared token the reading machine sends with every request. Make one
+      # (at least 20 characters, no spaces), paste it here and give the same to
+      # the reading machine. Without it the service refuses everything but
+      # /healthz, and its log says why.
+      EXPORT_TOKEN: "PASTE-THE-TOKEN-HERE"
+
+    # The user and group Calibre-Web runs as (its PUID and PGID), so this reads
+    # exactly what Calibre-Web reads, and no more. Change both to match yours.
+    user: "1031:100"
+    read_only: true                  # the image's own filesystem is immutable
+    tmpfs:
+      - /tmp                         # where the copies are made: memory
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    # Python and two copies of a few MB each.
+    mem_limit: 128m
+    pids_limit: 64
+
+    # No `logging:` section, on purpose: with one, Container Manager's Log
+    # screen says "No logs available". The service writes a line at start and
+    # one per new copy, so the log stays small.
