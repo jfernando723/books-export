@@ -23,7 +23,9 @@ file to it. That is all.
 `app.db` (users, shelves, read marks, Kobo reading progress, and settings full of secrets)
 and the Calibre library's `metadata.db` (the books). books-export lets **one other machine
 on the home network read copies of both**, without ever being able to change either, and
-with every password, token, session key and mail login removed from the copy first.
+with every password, token, session key and mail login removed from the copy first. It
+also serves each book's cover (`cover.jpg` in the book's folder), so the other machine can
+show them.
 
 **It is built for one machine, beside one Calibre-Web, and every setting in it is that
 machine's:**
@@ -47,7 +49,7 @@ No other machine and no other version of Calibre-Web has been considered.
    [`docker-compose.yml`](docker-compose.yml). In it, replace `PASTE-THE-TOKEN-HERE`
    with the token, keeping the quotes. If your Calibre-Web keeps its folders elsewhere,
    or runs as another user, change those lines. **Next**, **Next**, **Done**.
-   Container Manager downloads `ghcr.io/jfernando723/books-export:0.1.1` by itself.
+   Container Manager downloads `ghcr.io/jfernando723/books-export:0.2.0` by itself.
 3. **Check:** the container's log says `starting on port 8084`, `token set`, and one
    `new copy` line for each database. `http://<the NAS>:8084/healthz` answers
    `"ok": true` with your number of books, and `/status` answers `token needed`.
@@ -66,13 +68,22 @@ step 2.
 | `GET /status` | yes | Each copy's time, size, SHA-256, counts, what was blanked, and the source's journal mode |
 | `GET /app.db` | yes | Calibre-Web's `app.db`, secrets blanked |
 | `GET /metadata.db` | yes | The library's `metadata.db`, as it is |
+| `GET /cover/<id>` | yes | The book's `cover.jpg`, by its id in `metadata.db` (`books.id`, digits only): `image/jpeg`, or **404** `{"error": "no cover"}` when the book is unknown, has no cover, or its file is missing or over 20 MB. **503** before the first copy of `metadata.db` |
 
 A wrong or missing token gets **401**; no token set in the compose text gets **503**.
+`/status` says `"covers": true` when covers are served (from version 0.2.0).
 File answers carry `X-Content-SHA256`, an `ETag` (send it back as `If-None-Match` and an
 unchanged copy answers **304** with no body), `X-Copy-Made-At`, `X-Source-Modified-At` and
 `X-Copy-Stale` (`yes` when the latest copy failed and this is the last good one). The
 files are ordinary SQLite databases in rollback-journal mode: open them with
 `sqlite3.connect("file:<path>?mode=ro", uri=True)`. Asking every 15 minutes is plenty.
+
+A cover answer carries `X-Content-SHA256`, the same `ETag` and `If-None-Match` rule (304
+when unchanged), and `X-Source-Modified-At` (the file's time). The book is looked up in
+the current **copy** of `metadata.db`, never the live file. Its folder (`books.path`) is
+opened one folder at a time from the library down: an absolute path, `.` or `..`, and a
+link at any level are refused, so nothing outside the library can be reached; only a
+regular file named exactly `cover.jpg` is served.
 
 ## How a copy is made
 
@@ -94,7 +105,8 @@ files are ordinary SQLite databases in rollback-journal mode: open them with
 
 ## The container
 
-Calibre-Web's two folders are mounted **read-only**. The image's own filesystem is
+Calibre-Web's two folders are mounted **read-only**; covers are read from the library
+folder that is already mounted, so they need no mount of their own. The image's own filesystem is
 read-only, the copies are made in memory (`/tmp`), it runs as Calibre-Web's user with all
 capabilities dropped and `no-new-privileges`, in 128 MB. It uses the Python standard
 library and nothing else. See [`SECURITY.md`](SECURITY.md) before trusting any of that.

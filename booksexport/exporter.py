@@ -10,14 +10,19 @@ from __future__ import annotations
 
 import itertools
 import os
+import sqlite3
 import threading
 import time
 
-from . import copier
+from . import copier, covers
 
 # After a failed attempt, wait this long before trying again, so a fault that
 # persists (a hot journal, say) is not retried on every request.
 RETRY_AFTER_FAILURE = 30.0
+
+
+class NoCopy(Exception):
+    """There is no copy of metadata.db yet to look a book up in (503)."""
 
 
 class Source:
@@ -37,6 +42,7 @@ class Exporter:
     def __init__(self, config_dir: str, library_dir: str, work_dir: str, log=print):
         self.work_dir = work_dir
         self.log = log
+        self.covers = covers.Covers(library_dir)
         os.makedirs(work_dir, exist_ok=True)
         self._serial = itertools.count(1)
         self.sources = {
@@ -86,6 +92,26 @@ class Exporter:
             if s.current is None:
                 return None, None
             return s.current, open(s.current.path, "rb")
+
+    def cover(self, book_id: int) -> covers.Cover:
+        """Book ``book_id``'s cover.jpg, opened. The book is looked up in the
+        current COPY of metadata.db, never the live file. Raises NoCopy when
+        there is no copy yet, covers.NoCover when there is nothing to serve."""
+        self.refresh("metadata.db")
+        s = self.sources["metadata.db"]
+        with s.lock:       # the copy cannot be replaced while it is read
+            if s.current is None:
+                raise NoCopy(s.last_error or "no copy of metadata.db yet")
+            db = sqlite3.connect(copier._uri(s.current.path), uri=True)
+            try:
+                row = db.execute("SELECT path, has_cover FROM books WHERE id = ?", (book_id,)).fetchone()
+            finally:
+                db.close()
+        if row is None:
+            raise covers.NoCover(f"no book {book_id}")
+        if not row[1]:
+            raise covers.NoCover(f"book {book_id} has no cover (has_cover is 0)")
+        return self.covers.open(row[0])
 
     def status(self) -> dict:
         files = {}

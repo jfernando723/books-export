@@ -9,11 +9,12 @@
 # nothing else. It cannot change a book, a read mark or a setting.
 #   /volume1/docker/books/config   Calibre-Web's app.db       -> /source/config
 #   /volume1/docker/books/library  the library's metadata.db  -> /source/library
+#                                  and each book's cover.jpg
 # If your Calibre-Web keeps them elsewhere, change only the left-hand paths.
 
 services:
   books-export:
-    image: ghcr.io/jfernando723/books-export:0.1.1
+    image: ghcr.io/jfernando723/books-export:0.2.0
     container_name: books-export
     restart: unless-stopped
 
@@ -43,7 +44,7 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
-    # Python and two copies of a few MB each.
+    # Python, two copies of a few MB each, and a cover or two (at most 20 MB each).
     mem_limit: 128m
     pids_limit: 64
 

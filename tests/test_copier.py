@@ -23,25 +23,32 @@ import fixtures  # noqa: E402
 IS_ROOT = hasattr(os, "geteuid") and os.geteuid() == 0
 
 
+# The library holds book folders (with covers), so these walk the whole tree.
 def make_read_only(*dirs):
     for d in dirs:
-        for f in os.listdir(d):
-            os.chmod(os.path.join(d, f), 0o444)
-        os.chmod(d, 0o555)
+        for folder, subdirs, files in os.walk(d, topdown=False):
+            for f in files:
+                os.chmod(os.path.join(folder, f), 0o444)
+            os.chmod(folder, 0o555)
 
 
 def make_writable(*dirs):
     for d in dirs:
-        os.chmod(d, 0o755)
-        for f in os.listdir(d):
-            os.chmod(os.path.join(d, f), 0o644)
+        for folder, subdirs, files in os.walk(d):
+            os.chmod(folder, 0o755)
+            for sub in subdirs:
+                os.chmod(os.path.join(folder, sub), 0o755)
+            for f in files:
+                os.chmod(os.path.join(folder, f), 0o644)
 
 
 def digest_folder(d):
     out = {}
-    for f in sorted(os.listdir(d)):
-        with open(os.path.join(d, f), "rb") as fh:
-            out[f] = hashlib.sha256(fh.read()).hexdigest()
+    for folder, subdirs, files in os.walk(d):
+        subdirs.sort()
+        for f in sorted(files):
+            with open(os.path.join(folder, f), "rb") as fh:
+                out[os.path.relpath(os.path.join(folder, f), d)] = hashlib.sha256(fh.read()).hexdigest()
     return out
 
 

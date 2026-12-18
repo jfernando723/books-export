@@ -5,6 +5,10 @@ Nothing here comes from anyone's library. The tables and columns are Calibre-Web
 down to what matters; every value is invented. Each planted secret is a string
 that appears nowhere else, so a test can search a copy's raw bytes for it.
 
+Books 1 and 3 have a cover (``has_cover`` 1 and a ``cover.jpg`` in the book's
+folder, as Calibre keeps them); book 2 has none. The covers are a few hundred
+made-up bytes that start and end like a JPEG.
+
 Also run as a script by the workflow's container check:
     python tests/fixtures.py <config-dir> <library-dir>
 """
@@ -77,6 +81,27 @@ CREATE TABLE settings (id INTEGER NOT NULL, mail_server VARCHAR, mail_port INTEG
   config_reverse_proxy_login_header_secret_e VARCHAR, config_limiter_uri VARCHAR,
   config_password_min_length INTEGER, PRIMARY KEY (id));
 """
+
+COVERED = (1, 3)
+
+
+def book_path(i: int) -> str:
+    """books.path: the book's folder, relative to the library, as Calibre names it."""
+    return f"A. Writer/Book {i} ({i})"
+
+
+def cover_bytes(i: int) -> bytes:
+    return b"\xff\xd8\xff\xe0\x00\x10JFIF\x00" + f"made-up cover of book {i} ".encode() * 20 + b"\xff\xd9"
+
+
+def write_cover(library_dir: str, i: int, data: bytes | None = None) -> str:
+    folder = os.path.join(library_dir, book_path(i))
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, "cover.jpg")
+    with open(path, "wb") as f:
+        f.write(cover_bytes(i) if data is None else data)
+    return path
+
 
 META_SCHEMA = """
 CREATE TABLE books (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL DEFAULT 'Unknown' COLLATE NOCASE,
@@ -162,13 +187,17 @@ def make_metadata_db(path: str, journal_mode: str = "delete", books: int = 3) ->
     for i in range(1, books + 1):
         add_book(c, i, in_transaction=True)
     c.execute("COMMIT")
+    for i in COVERED:
+        if i <= books:
+            write_cover(os.path.dirname(path), i)
     return c
 
 
 def add_book(c: sqlite3.Connection, i: int, in_transaction: bool = False) -> None:
     stmts = [
-        ("INSERT INTO books (id, title, sort, author_sort, path, uuid) VALUES (?, ?, ?, 'Writer, A.', ?, ?)",
-         (i, f"Book {i}", f"Book {i}", f"A. Writer/Book {i} ({i})", f"book-uuid-{i}")),
+        ("INSERT INTO books (id, title, sort, author_sort, path, uuid, has_cover) "
+         "VALUES (?, ?, ?, 'Writer, A.', ?, ?, ?)",
+         (i, f"Book {i}", f"Book {i}", book_path(i), f"book-uuid-{i}", int(i in COVERED))),
         ("INSERT INTO books_authors_link (book, author) VALUES (?, 1)", (i,)),
         ("INSERT INTO data (book, format, uncompressed_size, name) VALUES (?, 'EPUB', 1000, ?)", (i, f"Book {i}")),
     ]

@@ -1,15 +1,19 @@
-"""The HTTP side: four addresses, a token, and nothing that can name a file.
+"""The HTTP side: five addresses, a token, and nothing that can name a file.
 
     GET /            plain text: what this is (no token needed)
     GET /healthz     {"ok": true, "books": N, ...}, 200 or 503 (no token needed)
     GET /status      each copy's time, size, SHA-256, counts and what was blanked
     GET /app.db      Calibre-Web's app.db, secrets blanked
     GET /metadata.db the Calibre library's metadata.db
+    GET /cover/<id>  one book's cover.jpg, by its number in metadata.db
 
-The last three need ``Authorization: Bearer <token>``, the token the owner made
-and placed in two places (EXPORT_TOKEN in the compose text, and wherever
-the reading machine keeps its secrets). The paths are fixed strings: no part of a request is ever used
-to build a file path, so nothing else in the mounted folders can be reached.
+All but the first two need ``Authorization: Bearer <token>``, the token the
+owner made and placed in two places (EXPORT_TOKEN in the compose text, and
+wherever the reading machine keeps its secrets). No text from a request is ever
+used as a file path. The only thing a request chooses is a book's number,
+digits only; the book's folder is then read from the copy of metadata.db, and
+only the file called cover.jpg inside the library is served (covers.py says
+how links, ``..`` and anything else are refused).
 """
 
 from __future__ import annotations
@@ -17,6 +21,7 @@ from __future__ import annotations
 import hmac
 import json
 import os
+import re
 import shutil
 import signal
 import sys
@@ -24,12 +29,15 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import __version__, copier
-from .exporter import Exporter
+from . import __version__, copier, covers
+from .exporter import Exporter, NoCopy
 
 MIN_TOKEN_LENGTH = 20
 POLL_ADVICE_SECONDS = 900
 FILES = ("app.db", "metadata.db")
+# Digits only, and few enough to be a SQLite integer.
+COVER_PATH = re.compile(r"/cover/([0-9]{1,18})", re.ASCII)
+NO_COVER = {"error": "no cover"}
 
 
 def log(msg: str) -> None:
@@ -54,6 +62,7 @@ class App:
         self.token_problem = token_problem(self.token)
         self._refused = 0
         self._refused_logged_at = 0.0
+        self._covers_refused: set[int] = set()
         self._lock = threading.Lock()
 
     def note_refused(self, why: str) -> None:
@@ -63,6 +72,14 @@ class App:
             if time.time() - self._refused_logged_at > 600:
                 self.log(f"refused {self._refused} request(s) without the right token (latest: {why})")
                 self._refused, self._refused_logged_at = 0, time.time()
+
+    def note_cover_refused(self, book_id: int, why: str) -> None:
+        # Once per book, so a reader that asks every 15 minutes does not fill the log.
+        with self._lock:
+            if book_id in self._covers_refused:
+                return
+            self._covers_refused.add(book_id)
+        self.log(f"cover of book {book_id}: {why}")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -91,11 +108,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self._text(200, _index(), head)
             if path == "/healthz":
                 return self._health(head)
-            if path in ("/status", "/app.db", "/metadata.db"):
+            if path in ("/status", "/app.db", "/metadata.db") or path.startswith("/cover/"):
                 if not self._authorised():
                     return
                 if path == "/status":
                     return self._status(head)
+                if path.startswith("/cover/"):
+                    return self._cover(path, head)
                 return self._file(path[1:], head)
             return self._json(404, {"error": "not found"}, head)
         except (BrokenPipeError, ConnectionResetError):
@@ -141,6 +160,7 @@ class Handler(BaseHTTPRequestHandler):
             "version": __version__,
             "now": copier.utc_iso(time.time()),
             "poll_every_seconds": POLL_ADVICE_SECONDS,
+            "covers": True,
             "files": self.app.exporter.status(),
         }
         self._json(200, body, head)
@@ -175,6 +195,46 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             f.close()
 
+    def _cover(self, path: str, head: bool) -> None:
+        m = COVER_PATH.fullmatch(path)
+        if not m:
+            return self._json(404, {"error": "not found"}, head)
+        book_id = int(m.group(1))
+        try:
+            cover = self.app.exporter.cover(book_id)
+        except NoCopy as e:
+            return self._json(503, {"error": str(e)}, head)
+        except covers.NoCover as e:
+            if e.refused:
+                self.app.note_cover_refused(book_id, str(e))
+            return self._json(404, NO_COVER, head)
+        with cover:
+            wanted = self.headers.get("If-None-Match", "").strip()
+            sha, data = cover.known_sha256(), None
+            # Read only what must be: a 304 or a HEAD for an unchanged cover reads nothing.
+            if sha is None or (not head and wanted != f'"{sha}"'):
+                try:
+                    data, sha = cover.read()
+                except covers.NoCover:
+                    return self._json(404, NO_COVER, head)
+            etag = f'"{sha}"'
+            if wanted == etag:
+                self.send_response(304)
+                self.send_header("ETag", etag)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Content-Length", str(len(data) if data is not None else cover.size))
+            self.send_header("ETag", etag)
+            self.send_header("X-Content-SHA256", sha)
+            self.send_header("X-Source-Modified-At", copier.utc_iso(cover.modified_at))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            if not head:
+                self.wfile.write(data)
+
     def _json(self, code: int, obj: dict, head: bool) -> None:
         body = (json.dumps(obj, indent=2) + "\n").encode()
         self.send_response(code)
@@ -198,11 +258,12 @@ class Handler(BaseHTTPRequestHandler):
 def _index() -> str:
     return (
         f"books-export {__version__}\n"
-        "Read-only copies of Calibre-Web's databases, secrets blanked.\n\n"
+        "Read-only copies of Calibre-Web's databases, secrets blanked, and the books' covers.\n\n"
         "  /healthz       is it working (no token needed)\n"
         "  /status        each copy's time, size and SHA-256 (token needed)\n"
         "  /app.db        Calibre-Web's settings database (token needed)\n"
         "  /metadata.db   the Calibre library's database (token needed)\n"
+        "  /cover/<id>    a book's cover.jpg, by its id in metadata.db (token needed)\n"
     )
 
 

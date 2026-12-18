@@ -82,6 +82,29 @@ assert db.execute("SELECT spent_reading_minutes FROM kobo_statistics").fetchone(
 assert st["files"]["metadata.db"]["counts"]["books"] == 3
 EOF
 
+echo "== a cover: the library's own file with its hash, 304 with its ETag, 404 without one, 401 without the token"
+curl -fsS "${auth[@]}" $base/status | python3 -c 'import json,sys; assert json.load(sys.stdin)["covers"] is True'
+test "$(curl -s -o /dev/null -w '%{http_code}' $base/cover/1)" = "401"
+curl -fsS "${auth[@]}" -D cover.headers -o cover.jpg $base/cover/1
+python3 - "$here/tests" <<'EOF'
+import hashlib, sys
+sys.path.insert(0, sys.argv[1])
+import fixtures
+data = open("cover.jpg", "rb").read()
+headers = {l.split(":", 1)[0].lower(): l.split(":", 1)[1].strip() for l in open("cover.headers") if ":" in l}
+assert data == fixtures.cover_bytes(1), "cover 1 is not the file in the library"
+sha = hashlib.sha256(data).hexdigest()
+assert headers["content-type"] == "image/jpeg", headers
+assert headers["x-content-sha256"] == sha and headers["etag"] == f'"{sha}"', headers
+assert headers["content-length"] == str(len(data)), headers
+print("cover 1:", len(data), "bytes", sha[:12], "modified", headers["x-source-modified-at"])
+EOF
+etag="$(sed -n 's/^[Ee][Tt][Aa][Gg]: *//p' cover.headers | tr -d '\r')"
+test "$(curl -s -o /dev/null -w '%{http_code}' "${auth[@]}" -H "If-None-Match: $etag" $base/cover/1)" = "304"
+for p in /cover/2 /cover/99 /cover/abc /cover/..%2F..%2Fconfig; do
+  test "$(curl -s -o /dev/null -w '%{http_code}' "${auth[@]}" $base$p)" = "404"
+done
+
 echo "== a change on the NAS side reaches the next copy"
 sudo python3 - "$work/library/metadata.db" "$here/tests" <<'EOF'
 import sqlite3, sys

@@ -4,7 +4,8 @@
 #
 # The image holds the program and nothing else: no book, no database, no
 # setting of anyone's. It reads Calibre-Web's folders through two READ-ONLY
-# mounts (docker-compose.yml) and makes its copies in /tmp, which is memory.
+# mounts (docker-compose.yml), makes its copies in /tmp, which is memory, and
+# serves the books' cover.jpg files straight from the read-only library.
 #
 # Three stages: the base, the tests, the thing that runs. The runtime stage
 # copies a file the test stage makes only when every test passes, so an image
@@ -36,7 +37,7 @@ ARG IMAGE_SOURCE=""
 LABEL org.opencontainers.image.title="books-export" \
       org.opencontainers.image.source="${IMAGE_SOURCE}" \
       org.opencontainers.image.licenses="MIT" \
-      org.opencontainers.image.description="Read-only, secrets-blanked copies of Calibre-Web's app.db and metadata.db, over HTTP with a token."
+      org.opencontainers.image.description="Read-only, secrets-blanked copies of Calibre-Web's app.db and metadata.db, and the books' covers, over HTTP with a token."
 
 # 1031:100 is the DSM user Calibre-Web runs as on the NAS it was made for
 # (group users), so this reads exactly what Calibre-Web reads. The mounts are
